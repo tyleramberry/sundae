@@ -77,6 +77,15 @@ Google Calendar. A daily cron nudges follow-up and reconciles KPIs.
   production, and middleware 404s that path plus `/api/debug/*` on
   non-local production hosts. `/api/engine/step` is a real product path
   (Stage 0) and requires a signed-in session.
+- **There's a native macOS client in `desktop/`** (SwiftUI, see its
+ README). It calls the same API routes with `Authorization: Bearer
+ <supabase access token>` instead of cookies — `src/lib/supabase/server.ts`
+ accepts either, so route handlers don't care which client called. It signs
+ in through `/auth/native/start` → normal Google OAuth →
+ `/auth/native/complete` (`src/lib/auth/nativeHandoff.ts`). When changing a
+ route's request/response shape, check `desktop/Sources/SundaeCore/Models.swift`
+ and `WeeklySessionModel.swift` too; engine-owned payloads (classified
+ actions, proposed blocks, engine state) round-trip there as raw JSON.
 - `src/lib/engine/weeklySession*` is the conversation engine (Claude).
   `src/lib/weeklySession/` is persistence, throttle, and week-date helpers
   — the HTTP routes own those, not the engine.
