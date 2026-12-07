@@ -7,6 +7,7 @@ import {
   buildSubscriptionCheckoutParams,
   canPersistPendingCheckoutRow,
   hasOpenStripeSubscription,
+  isStripeMissingCustomerError,
   pickStripeCustomerForUser,
   shouldBlockNewCheckout,
   stripeCustomerBelongsToUser,
@@ -144,7 +145,7 @@ export async function runCheckout(input: {
       ? existing.stripe_customer_id
       : null;
 
-  const { customerId, bindingTrusted } = await resolveCheckoutCustomerId(
+  let { customerId, bindingTrusted } = await resolveCheckoutCustomerId(
     stripe,
     storedCustomerId,
     user.id,
@@ -156,11 +157,33 @@ export async function runCheckout(input: {
     return { status: 500, body: { error: "Couldn't create a billing customer." } };
   }
 
-  const listed = await stripe.subscriptions.list({
-    customer: customerId,
-    status: "all",
-    limit: 100,
-  });
+  let listed;
+  try {
+    listed = await stripe.subscriptions.list({
+      customer: customerId,
+      status: "all",
+      limit: 100,
+    });
+  } catch (err) {
+    if (!isStripeMissingCustomerError(err)) {
+      console.error("[stripe/checkout] subscriptions.list failed:", err);
+      return { status: 500, body: { error: "Couldn't start checkout." } };
+    }
+    // Test-mode (or deleted) customer IDs 404 after switching to live keys.
+    console.warn("[stripe/checkout] stored customer missing in Stripe; creating a new one");
+    customerId = await findOrCreateStripeCustomer(stripe, user.id, user.email ?? null);
+    if (!customerId) {
+      return { status: 500, body: { error: "Couldn't create a billing customer." } };
+    }
+    // A replacement for a stored id can't be written back over the binding
+    // (subscriptions_lock_customer_binding); the webhook reconciles it.
+    if (storedCustomerId) bindingTrusted = false;
+    listed = await stripe.subscriptions.list({
+      customer: customerId,
+      status: "all",
+      limit: 100,
+    });
+  }
   if (hasOpenStripeSubscription(listed.data.map((s) => s.status))) {
     const portalUrl = await portalUrlForCustomer(stripe, customerId, user.id);
     return {

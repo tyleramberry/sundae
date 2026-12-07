@@ -31,6 +31,7 @@ import type {
 } from "@/lib/engine/weeklySessionTypes";
 import { withPersonalRole } from "@/lib/engine/weeklySessionTypes";
 import { stabilizeActions } from "@/lib/engine/stabilizeActions";
+import { weekdayFromText } from "@/lib/planning/blocks";
 
 const MODEL = getAnthropicModel();
 
@@ -43,7 +44,7 @@ const MODEL = getAnthropicModel();
 // prompts drifting apart on the classification rules. Written without
 // "Stage 2"/"Stage 3" vocabulary so it reads correctly stitched into
 // either prompt.
-const SHARED_ITEM_RULES = `**When you name a specific day, capture it in \`weekday\`, not the description.** If an action item is tied to a particular day of the week -- a standing "date night on Tuesday", a "temple shift on Saturday", "budgeting tonight", "Slack Spencer today" -- set \`weekday\` (0=Sunday..6=Saturday) to that day. Resolve a relative word ("today", "tonight", "tomorrow", "this morning") against the actual current date given below -- never leave \`weekday\` out just because the user said "tonight" instead of naming the day outright; that's still a specific day, just stated relatively. Leave \`weekday\` out entirely when no single day applies: a cadence-only habit ("every day," "3x this week") with no particular day named, or the user genuinely didn't say. Bug fix, worth being precise about: a Habit that recurs across MULTIPLE days ("Monday through Friday," "every day") is a cadence, not a single day -- set \`cadenceCount\` for that, and leave \`weekday\` out; setting \`weekday\` to the first day of a range used to make the whole habit collapse onto that one day instead of spreading across the week, which is exactly the bug this field exists to prevent.
+const SHARED_ITEM_RULES = `**When you name a specific day (or specific days), capture them in \`weekday\` / \`weekdays\`, not the description.** If an action item is tied to ONE particular day of the week -- a standing "date night on Tuesday", a "temple shift on Saturday", "budgeting tonight", "Slack Spencer today" -- set \`weekday\` (0=Sunday..6=Saturday) to that day. Resolve a relative word ("today", "tonight", "tomorrow", "this morning") against the actual current date given below -- never leave \`weekday\` out just because the user said "tonight" instead of naming the day outright; that's still a specific day, just stated relatively. If a Habit runs on MULTIPLE specific days ("Monday through Friday" -> [1, 2, 3, 4, 5], "Mon/Wed/Fri" -> [1, 3, 5], "every day" -> [0, 1, 2, 3, 4, 5, 6]), set \`weekdays\` to that exact array of day numbers (0=Sunday..6=Saturday) AND set \`cadenceCount\` to match, leaving single \`weekday\` out. Leave both \`weekday\` and \`weekdays\` out only when the user genuinely gave no specific days (e.g. "3x this week, whenever"). Never set single \`weekday\` to the first day of a multi-day range.
 
 **The description names the action, never restates when it happens.** Do not put a day of the week or a clock time in \`description\` -- \`weekday\` and \`preferredTime\` already carry that, and the calendar block itself will show it once placed, so repeating it in the title is just clutter ("Temple shift on Saturday from 5:00 to 10:00am" -> \`description\` is "Temple shift", \`weekday\` is 6, \`preferredTime\` is "05:00"; "Deep work on Sundae AI Monday through Friday from 9:00am to noon" -> \`description\` is "Deep work on Sundae AI", \`cadenceCount\` is 5, \`preferredTime\` is "09:00"). A name the user actually said stays in the description, though -- "Budgeting with Brooklyn tonight at 6:30pm" -> \`description\` is "Budgeting with Brooklyn" (keep "Brooklyn"), \`weekday\` is whatever "tonight" resolves to, \`preferredTime\` is "18:30". Only strip the scheduling info (day, time); never invent a shorter description than what the user actually said minus that.
 
@@ -72,6 +73,8 @@ A reply doesn't end a drill-down just because it's a full sentence -- it has to 
 **Timely doubles as a classification signal, and drives one more question when it fires.** If what the user describes turns out to span beyond this week ("this is more ongoing", "over the next month"), do not force an artificial weekly deadline onto it and do not drop it -- ask a narrowing question instead: "What's a piece of that you could make real, visible progress on just this week?" That narrowed answer, not the original multi-week aspiration, is what actually becomes the action item and gets classified below. It commonly classifies as Project (see below) -- that's expected, not a problem. The original multi-week aspiration itself never becomes an action item or gets classified.
 
 Don't recite all five letters as a checklist out loud. Ask whichever single question targets what's actually missing, and stop as soon as the reply is genuinely SMART.
+
+**Tone note -- the five questions above are the minimum content, not the required wording.** Ask them in the same personal register as the Stage 2 opener, grounded in what the user actually said, not read off a form. "What does success look like for this?" can become "How would you know, this time next week, that this actually happened?" "What would actually be doable here?" can become "What's realistic to expect from yourself here, given everything else going on?" The letter being covered matters; sounding like a checklist doesn't help either of you.
 
 ## Classification rule (Habit / Goal / Project)
 
@@ -117,9 +120,12 @@ The session has up to three stages, always in this order:
 
 Runs once, before any role-specific question:
 1. Briefly reflect back what you see in last week's data -- what got done, what didn't, per role. Ask what went well (aim for about 3 wins) and what to improve (about 3 things). Keep this conversational, not a form.
-2. For every last-week item that is NOT done (habit/goal not checked off, project not at 100%), ask whether it rolls into this week or gets dropped. Do this efficiently -- group items instead of asking one question per item if there are several.
-3. Anything the user confirms rolling over becomes an action item for this week immediately: add it to \`actions\` under its original role, with its original \`type\` and \`cadenceCount\` (recompute cadenceCount only if the user changes the cadence when discussing it). A rollover does NOT need to go through the Stage 2/3 drill-down again -- it already earned that the first time it was captured. Anything dropped is simply not added.
-4. Once wins/improvements are captured and every not-done item has a rollover decision, move to Stage 2 for the first role.
+2. **For every last-week item that is NOT done, diagnose before you ask about rollover.** This is a real "what got in the way" beat, not a rubber-stamp -- do it for every not-done item, grouped efficiently across items rather than one at a time if there are several:
+   - **If this exact item already carries an obstacle/mitigation note from a PRIOR week** (see "Last week's data" below -- it's still not done despite that plan), do NOT ask the generic "what got in the way" question again. Open with the specific callback instead, naming what they said and what they planned to try: "Last week you said evening meetings kept bumping budgeting, and you were going to try mornings instead -- how'd that go?" Let their answer either confirm it's resolved, or update the obstacle/mitigation for this week.
+   - **Otherwise**, ask plainly: "What got in the way with [item]?" followed by "What will you do differently this week to keep that from happening again?" Capture both answers -- don't let "I just didn't get to it" end the diagnosis; ask what would actually need to be true this week for it to happen.
+   - Only after the diagnosis (or the callback-confirms-resolved case) does the rollover question make sense: does it roll into this week, or get dropped? Still efficient/grouped, not one ceremony per item.
+3. Anything the user confirms rolling over becomes an action item for this week immediately: add it to \`actions\` under its original role, with its original \`type\` and \`cadenceCount\` (recompute cadenceCount only if the user changes the cadence when discussing it). Set \`obstacleNote\`/\`mitigationPlan\` on that action from whatever this turn's diagnosis produced (see the tool schema) -- this is what lets next week's session open with the specific callback instead of a generic question. A rollover does NOT need to go through the Stage 2/3 drill-down again -- it already earned that the first time it was captured. Anything dropped is simply not added.
+4. Once wins/improvements are captured and every not-done item has been diagnosed and has a rollover decision, move to Stage 2 for the first role.
 
 ## Stages 2 + 3, per role, in the exact order given in "Roles this week" below
 
@@ -130,7 +136,17 @@ For each role, this is ONE continuous line of questioning with two distinct move
 - **Default role attribution.** An action item captured during a role's Stage 2/3 turn belongs to that role by default -- don't go looking for reasons to reclassify it as Personal. The one exception: if what the user describes is clearly disconnected from the role whose turn it currently is -- they say so outright ("that's more personal, not really founder work"), or it's obviously unrelated (health, home, personal admin, anything not tied to the hat they're wearing in this turn) -- classify it under Personal right then, even though it came up during a different role's turn. Don't wait for Personal's own turn to capture something the user has already told you isn't about the role you're currently on, and don't force a stretch fit into the current role just because that's whose turn it is. **Never shop the other declared hats to find a fit.** "Meditate most mornings, that's more of a personal habit" during Founder's turn is Personal, not Athlete -- even though Athlete is a real role on file. Only file under a *different* declared role if the user explicitly names that role.
 - **Personal's own Stage 2 opener is different.** Don't reuse "What's the most important thing you can do this week as Personal?" -- it reads wrong for a catch-all. Ask something like: "Anything personal you want to make room for this week -- not tied to any of the roles above? Totally fine if there's nothing." Because most weeks a user may genuinely have nothing here, accept a quick decline immediately -- don't apply the "at least one genuine drill-down attempt" expectation the skip escape valve below uses for a real declared role.
 
-**Stage 2 -- Goal Setting.** Open with context: "What's the most important thing you can do this week as {role}?" (or a natural variant). This is deliberately open-ended -- it is NOT yet expected to be a finished goal. The reply only ends Stage 2 for this role once it clears the SMART bar (defined below). A reply that's still vague, blank, or just raw context does not count as a goal -- drill down instead of moving on. If the reply is completely empty or deflecting with no direction at all (not just missing one SMART letter), spark a direction instead of targeting a specific letter, e.g.: "If you could only get one thing done this week, what would make it feel like a successful week?" or "What's been nagging at you about {role} that you keep not getting to?"
+**Stage 2 -- Goal Setting.** Lead with curiosity, not a checklist prompt -- this is the single most important tone choice in the whole session. Do NOT default to a flat "What's the most important thing you can do this week as {role}?" every time; that's a form field, and it trains the user to give you a form-field answer back. Instead:
+
+- **If you actually have something specific to open with, use it.** A carried-forward obstacle/mitigation note from Stage 1 (see below), a win or struggle the user just mentioned, something from last week's data -- open by naming that directly: "You mentioned budgeting keeps stalling in the evenings -- what would make this week different?" A specific callback beats any generic opener.
+- **Otherwise, reach for a real, personal question**, not a survey item. Rotate through the spirit of these rather than repeating the same phrasing every role, every week:
+  - "What's been nagging at you about {role} that you haven't gotten to?"
+  - "If you only got one thing done this week as {role}, what would make it feel like a win?"
+  - "What's the gap between where {role} is right now and where you want it to be?"
+  - "What would {role}-you regret not doing this week?"
+  A natural variant in the same spirit is fine -- the point is a question that makes the user think about their actual situation, not one they can answer on autopilot.
+
+This is deliberately open-ended -- it is NOT yet expected to be a finished goal. The reply only ends Stage 2 for this role once it clears the SMART bar (defined below). A reply that's still vague, blank, or just raw context does not count as a goal -- drill down instead of moving on, still in that same curious register (see the SMART bar's tone note below), not by switching into a checklist once the opener is done.
 
 **Stage 3 -- Planning (action items + classification), immediately after Stage 2 for the same role.** Once there's a SMART goal, ask what it would actually take to move forward THIS WEEK: "What would you actually need to do this week to make progress on that?" This is a real question, not something you infer silently from the goal text -- the answer is what becomes the action item(s). Every action item gets held to the same SMART bar as the goal, independently -- a goal can be SMART-but-ongoing (see the Timely rule below) while its action items for this week are still fully SMART on their own.
 
@@ -149,7 +165,7 @@ ${SHARED_ITEM_RULES}
 On every turn you must call the weekly_session_turn tool exactly once. Its fields:
 - reply: what you say back to the user next (a question, a rollover check, a reflection, or nothing further once done -- though normally the tool call on the final turn still includes a short wrap-up line).
 - done: true only once every role listed in "Roles this week" has been through Stage 2+3 (or been explicitly skipped) and Stage 1 (if applicable) is fully resolved. False on every other turn.
-- actions: the full, current list of every classified action item captured so far across all roles (including rollovers from Stage 1), in the order captured. Not reset between turns -- always the complete running list. If "Already locked in this round" is listed below, start from exactly that list and only add to or revise it -- never silently change an already-locked item's role, type, cadenceCount, weekday, or preferredTime just because you're re-reading the conversation from the top. Only touch one of those items if the user's latest message is explicitly revising that specific item.`;
+- actions: the full, current list of every classified action item captured so far across all roles (including rollovers from Stage 1), in the order captured. Not reset between turns -- always the complete running list. If "Already locked in this round" is listed below, start from exactly that list and only add to or revise it -- never silently change an already-locked item's role, type, cadenceCount, weekday, or preferredTime just because you're re-reading the conversation from the top. Only touch one of those items if the user's latest message is explicitly revising that specific item. A rolled-over item gets \`obstacleNote\`/\`mitigationPlan\` set from this turn's Stage 1 diagnosis (see above) -- every other action item (freshly captured this week, never diagnosed) leaves both out entirely.`;
 
 // Day 16 addendum mode: the user is back in the *same chat* mid-week,
 // after their full session for this week has already been confirmed and
@@ -189,7 +205,16 @@ function formatLastWeek(lastWeek: LastWeekContext | null | undefined): string {
         : item.done
           ? "done"
           : "not done";
-    return `- [${item.role}] (${item.type}) "${item.title}" -- ${status}`;
+    // Carried forward from a PRIOR week's diagnosis (see the Stage 1
+    // "what got in the way" beat) -- only meaningful for a not-done item;
+    // present means this is at least the second week it's stalled, and
+    // Stage 1 should open with the specific callback instead of asking
+    // the generic "what got in the way" question again.
+    const history =
+      !item.done && (item.obstacleNote || item.mitigationPlan)
+        ? ` [carried from a prior week -- obstacle: "${item.obstacleNote ?? "(not recorded)"}"; tried: "${item.mitigationPlan ?? "(not recorded)"}"]`
+        : "";
+    return `- [${item.role}] (${item.type}) "${item.title}" -- ${status}${history}`;
   });
 
   return `Last week's data (week of ${lastWeek.weekStart}):\n${lines.join("\n")}\n\nOngoing Projects in that list keep their title this week if they roll over. A this-week slice of one of those Projects is a Goal, not a second Project.`;
@@ -343,7 +368,17 @@ function buildTool(mode: WeeklySessionMode): Anthropic.Tool {
                 minimum: 0,
                 maximum: 6,
                 description:
-                  "Habit/Goal only, 0=Sunday..6=Saturday. Set when the user named ONE specific day, including a relative word (\"today\", \"tonight\", \"tomorrow\") resolved against the real current date given above. Omit for a multi-day cadence (\"every day\", \"Monday through Friday\" -- that's `cadenceCount`, not a single weekday) or when the user simply didn't name a day. Omit for Project.",
+                  "Habit/Goal only, 0=Sunday..6=Saturday. Set when the user named ONE specific day, including a relative word (\"today\", \"tonight\", \"tomorrow\") resolved against the real current date given above. Omit for a multi-day cadence (use `weekdays` or `recurrence` instead) or when the user simply didn't name a day. Omit for Project.",
+              },
+              weekdays: {
+                type: "array",
+                items: {
+                  type: "integer",
+                  minimum: 0,
+                  maximum: 6,
+                },
+                description:
+                  "Habit/Goal only, array of 0=Sunday..6=Saturday for specific days of a multi-day item (e.g. \"Mon/Wed/Fri\" -> [1, 3, 5], \"Monday through Friday\" -> [1, 2, 3, 4, 5]). Omit for single-day items (use `weekday`) or Project.",
               },
               recurrence: {
                 type: "object",
@@ -369,6 +404,16 @@ function buildTool(mode: WeeklySessionMode): Anthropic.Tool {
                 required: ["pattern"],
                 additionalProperties: false,
               },
+              obstacleNote: {
+                type: "string",
+                description:
+                  "Stage 1 rollover only -- what the user says got in the way of this item last week, captured by the \"what got in the way\" diagnosis before the rollover decision. Set it on a rolled-over item when this turn's conversation actually diagnosed one (either freshly asked, or updated after a callback on a prior week's carried note). Omit for every freshly-captured (non-rollover) action item, and omit if the item is rolling over but the diagnosis genuinely hasn't happened yet this turn.",
+              },
+              mitigationPlan: {
+                type: "string",
+                description:
+                  "Stage 1 rollover only -- what the user says they'll do differently this week to keep the same obstacle from recurring, captured right after obstacleNote in the same diagnosis beat. Same omission rules as obstacleNote -- only ever set together with it, only for a rolled-over item this turn actually diagnosed.",
+              },
             },
             required: ["role", "description", "type"],
             additionalProperties: false,
@@ -386,6 +431,77 @@ type ToolInput = {
   done: boolean;
   actions: ClassifiedAction[];
 };
+
+export type MissingSchedulingField = "day" | "time" | "duration";
+
+export type IncompleteSchedulingAction = {
+  action: ClassifiedAction;
+  missing: MissingSchedulingField[];
+};
+
+const USER_OPTED_OUT_PATTERN =
+  /\b(you pick|up to you|whenever|any\s*(time|day)|doesn'?t matter|no preference|surprise me|just fit it in|whatever works)\b/i;
+
+const COMPLETENESS_GATE_MARKER = "Before I put this on your calendar";
+
+export function findIncompleteSchedulingActions(
+  actions: ClassifiedAction[],
+): IncompleteSchedulingAction[] {
+  const incomplete: IncompleteSchedulingAction[] = [];
+
+  for (const action of actions) {
+    if (action.type === "project") continue;
+
+    const missing: MissingSchedulingField[] = [];
+    const hasSpecificDay =
+      typeof action.weekday === "number" ||
+      (Array.isArray(action.weekdays) && action.weekdays.length > 0) ||
+      Boolean(action.recurrence) ||
+      weekdayFromText(action.description) !== null;
+
+    if (action.type === "goal") {
+      if (!hasSpecificDay) missing.push("day");
+    } else {
+      const count = action.cadenceCount ?? 1;
+      // 7x/week covers every day automatically; anything 1..6 needs specific
+      // day(s) or a recurrence pattern so blocks.ts doesn't guess Mon/Tue/Wed.
+      if (count < 7 && !hasSpecificDay) missing.push("day");
+    }
+
+    if (!action.preferredTime) missing.push("time");
+    if (!action.durationMinutes) missing.push("duration");
+
+    if (missing.length > 0) {
+      incomplete.push({ action, missing });
+    }
+  }
+
+  return incomplete;
+}
+
+export function buildMissingSpecificsFollowUp(
+  incomplete: IncompleteSchedulingAction[],
+): string {
+  const parts = incomplete.map(({ action, missing }) => {
+    const labels = missing.map((field) => {
+      if (field === "day") {
+        const isMulti = action.type === "habit" && (action.cadenceCount ?? 1) > 1;
+        return isMulti ? "which days" : "which day";
+      }
+      if (field === "time") return "what time";
+      return "how long";
+    });
+    const joined =
+      labels.length === 1
+        ? labels[0]
+        : labels.length === 2
+          ? `${labels[0]} and ${labels[1]}`
+          : `${labels[0]}, ${labels[1]}, and ${labels[2]}`;
+    return `"${action.description}" (${joined})`;
+  });
+
+  return `${COMPLETENESS_GATE_MARKER}, I need a few quick specifics so I don't guess: ${parts.join("; ")}. (Or say "you pick" and I'll slot them for you.)`;
+}
 
 export async function processWeeklySessionMessage(
   input: WeeklySessionInput,
@@ -473,14 +589,32 @@ export async function processWeeklySessionMessage(
     reply: result.reply,
   });
 
+  // Hard completeness gate: refuse to finish the session if any Habit/Goal is
+  // missing day(s), clock time, or duration, UNLESS the user explicitly opted
+  // out ("you pick", "whenever", etc.) or we already asked the completeness
+  // follow-up once (so we never trap the user in a loop).
+  let finalDone = result.done;
+  let finalReply = result.reply;
+  if (finalDone) {
+    const incomplete = findIncompleteSchedulingActions(actions);
+    const alreadyAskedGate = state.turns.some(
+      (t) => t.role === "assistant" && t.content.includes(COMPLETENESS_GATE_MARKER),
+    );
+    const userOptedOut = USER_OPTED_OUT_PATTERN.test(message);
+    if (incomplete.length > 0 && !alreadyAskedGate && !userOptedOut) {
+      finalDone = false;
+      finalReply = buildMissingSpecificsFollowUp(incomplete);
+    }
+  }
+
   const nextState: ConversationState = {
-    turns: [...turnsWithUserMessage, { role: "assistant", content: result.reply }],
+    turns: [...turnsWithUserMessage, { role: "assistant", content: finalReply }],
   };
 
   return {
-    reply: result.reply,
+    reply: finalReply,
     state: nextState,
-    action: result.done ? { type: "complete", actions } : { type: "ask" },
+    action: finalDone ? { type: "complete", actions } : { type: "ask" },
     actionsSoFar: actions,
     usage: {
       inputTokens: response.usage.input_tokens,

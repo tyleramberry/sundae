@@ -14,6 +14,7 @@ import WeekCalendarGrid, {
 } from "@/components/WeekCalendarGrid";
 import { ChatBubble, TypingDots, turnMeta } from "@/components/weekly-session/ChatBits";
 import { RolesSetupScreen } from "@/components/weekly-session/RolesSetupScreen";
+import { RolePriorityScreen, type LastWeekRoleStat } from "@/components/weekly-session/RolePriorityScreen";
 import { parseDateOnly } from "@/lib/weeklySession/week";
 import FreeLimitCard from "@/components/billing/FreeLimitCard";
 import { FREE_SESSION_LIMIT } from "@/lib/weeklySession/freeTier";
@@ -32,6 +33,12 @@ type Stage =
   | "checking"
   | "signed-out"
   | "roles-setup"
+  // One-time-per-week screen: confirm/reorder role priority before Stage 1
+  // opens. Only entered from the bootstrap effect when a brand-new week's
+  // session is about to start (no transcript turns yet this week) -- never
+  // on a resumed session or a mid-week addendum visit. See
+  // RolePriorityScreen.tsx.
+  | "prioritize"
   | "chatting"
   | "proposing"
   | "confirming"
@@ -143,25 +150,33 @@ function buildDraftBlocks(
   const blocks: CalendarProposedBlock[] = [];
   for (const action of actions) {
     if (action.type === "project") continue;
-    if (typeof action.weekday !== "number" || !action.preferredTime) continue;
+    if (!action.preferredTime) continue;
     const m = /^([0-1]?\d|2[0-3]):([0-5]\d)$/.exec(action.preferredTime.trim());
     if (!m) continue;
     const hh = Number(m[1]);
     const mm = Number(m[2]);
-    const duration = action.durationMinutes ?? 60;
+    const duration = action.durationMinutes ?? 45;
 
     const dayIndices: number[] = (() => {
       const r = action.recurrence;
-      if (!r) return [action.weekday];
-      if (r.pattern === "daily") return [0, 1, 2, 3, 4, 5, 6];
-      if (r.pattern === "weekdays") return [1, 2, 3, 4, 5];
-      if (r.pattern === "weekly" && r.days && r.days.length > 0) {
-        return r.days
-          .map((d) => RECURRENCE_DAY_INDEX[d])
-          .filter((idx): idx is number => typeof idx === "number");
+      if (r) {
+        if (r.pattern === "daily") return [0, 1, 2, 3, 4, 5, 6];
+        if (r.pattern === "weekdays") return [1, 2, 3, 4, 5];
+        if (r.pattern === "weekly" && r.days && r.days.length > 0) {
+          return r.days
+            .map((d) => RECURRENCE_DAY_INDEX[d])
+            .filter((idx): idx is number => typeof idx === "number");
+        }
       }
-      return [action.weekday];
+      if (Array.isArray(action.weekdays) && action.weekdays.length > 0) {
+        return Array.from(
+          new Set(action.weekdays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)),
+        ).sort((a, b) => a - b);
+      }
+      if (typeof action.weekday === "number") return [action.weekday];
+      return [];
     })();
+    if (dayIndices.length === 0) continue;
 
     for (const dayIdx of dayIndices) {
       const start = new Date(weekStart);
@@ -216,6 +231,11 @@ export default function WeeklySessionPage() {
   // moment a confirm succeeds so the UI doesn't wait on a round-trip.
   const [weekConfirmed, setWeekConfirmed] = useState(false);
   const [freeLimit, setFreeLimit] = useState(FREE_SESSION_LIMIT);
+
+  // Last week's per-role completion, used only to seed the "prioritize"
+  // screen's suggested drag order (least progress first) -- see
+  // RolePriorityScreen.tsx. Empty for a user's first-ever session.
+  const [lastWeekStats, setLastWeekStats] = useState<LastWeekRoleStat[]>([]);
 
   // Snapshot of what was just written to Google Calendar -- captured on
   // confirm() success so the "written"-stage payoff screen can render a
@@ -379,9 +399,11 @@ export default function WeeklySessionPage() {
       const hasRoles = res.ok && body.answers && body.answers.roles?.length > 0;
 
       if (hasRoles) {
-        setRoles(body.answers.roles ?? []);
-        setStage("chatting");
-        const transcriptRes = await fetch("/api/weekly-session/transcript");
+        const declaredRoles: string[] = body.answers.roles ?? [];
+        setRoles(declaredRoles);
+        const transcriptRes = await fetch(
+          `/api/weekly-session/transcript?timeZone=${encodeURIComponent(browserTimeZone())}`,
+        );
         const transcriptBody = await transcriptRes.json().catch(() => ({}));
         applyWeekMeta(transcriptBody);
         const transcript = transcriptRes.ok ? transcriptBody.transcript : null;
@@ -399,6 +421,7 @@ export default function WeeklySessionPage() {
         void loadCalendarEvents(weekDate);
 
         if (transcript && transcript.displayTurns?.length > 0) {
+          setStage("chatting");
           setTurns(transcript.displayTurns);
           setActionsSoFar(transcript.actionsSoFar ?? []);
           setWeekConfirmed(Boolean(transcript.completedThisWeek));
@@ -407,7 +430,14 @@ export default function WeeklySessionPage() {
             setSessionActions(transcript.pendingSessionActions ?? []);
             setStage("confirming");
           }
+        } else if (declaredRoles.length >= 2 && Array.isArray(transcriptBody.lastWeekStats)) {
+          // Brand-new week's session, nothing captured yet, and there's
+          // more than one role to sequence -- confirm priority order
+          // before Stage 1 opens. See RolePriorityScreen.tsx.
+          setLastWeekStats(transcriptBody.lastWeekStats);
+          setStage("prioritize");
         } else {
+          setStage("chatting");
           void send("");
         }
       } else {
@@ -779,7 +809,7 @@ export default function WeeklySessionPage() {
     setReviseTurns([]);
     void loadCalendarEvents(weekStart);
     setStage("written");
-    // Re-render the (app) layout so the sidebar's "n of 2 sessions used"
+    // Re-render the (app) layout so the sidebar's "n of 3 sessions used"
     // picks up the week that just completed.
     router.refresh();
     } catch {
@@ -903,6 +933,23 @@ export default function WeeklySessionPage() {
     );
   }
 
+  // Priority reorder runs pre-split too, same reasoning as roles-setup
+  // below -- nothing to show on the right until it hands off into
+  // "chatting" and the first Stage 1/2 question actually lands.
+  if (stage === "prioritize") {
+    return (
+      <RolePriorityScreen
+        roles={roles}
+        lastWeekStats={lastWeekStats}
+        onConfirm={(orderedRoles) => {
+          setRoles(orderedRoles);
+          setStage("chatting");
+          void send("");
+        }}
+      />
+    );
+  }
+
   // Roles-setup runs pre-split -- there's no plan or calendar to show on
   // the right until it finishes and hands off into "chatting". Same
   // full-width chat as before.
@@ -958,7 +1005,7 @@ export default function WeeklySessionPage() {
             : undefined
         }
       >
-        <div className="flex items-start justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
+        <div className="flex items-start justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-800" data-tour="session-header">
           <div>
             <span className="text-sm font-medium uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
               Sundae
@@ -971,7 +1018,7 @@ export default function WeeklySessionPage() {
                 mid-conversation. Sundae now asks the "want to change anything,
                 or should I lock this in?" question inline as a chat bubble at
                 the moment /propose returns (see PromptToLockIn below). */}
-            <h1 className="mt-1 text-2xl font-semibold text-black dark:text-zinc-50">
+            <h1 className="display mt-2 text-4xl sm:text-6xl">
               Weekly planning session
             </h1>
             {weekLabel && (
@@ -1057,7 +1104,7 @@ export default function WeeklySessionPage() {
             <div ref={chatEndRef} />
           </div>
 
-          <div className="border-t border-zinc-200 px-6 py-4 dark:border-zinc-800">
+          <div className="border-t border-zinc-200 px-6 py-4 dark:border-zinc-800" data-tour="compose-bar">
             {stage === "confirming" || stage === "writing" ? (
               // Confirm stage compose: same chat input the rest of the
               // session uses (revisions are just chat turns), plus a
@@ -1150,7 +1197,7 @@ export default function WeeklySessionPage() {
             always the calendar with the proposal overlay -- no toggle
             needed. */}
         {stage === "chatting" && (
-          <div className="flex items-center justify-end border-b border-zinc-200 bg-white px-4 py-2 dark:border-zinc-800 dark:bg-white">
+          <div className="flex items-center justify-end border-b border-zinc-200 bg-white px-4 py-2 dark:border-zinc-800 dark:bg-white" data-tour="panel-toggle">
             <div className="inline-flex rounded-full border border-zinc-300 p-0.5 text-xs dark:border-zinc-300">
               <button
                 onClick={() => setChatPanelView("plan")}
@@ -1338,7 +1385,7 @@ function PayoffScreen({
           <span className="text-xs font-medium uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
             Locked in
           </span>
-          <h1 className="text-3xl font-semibold tracking-tight text-black dark:text-zinc-50">
+          <h1 className="display text-5xl sm:text-7xl">
             {headline}
           </h1>
           <p className="text-sm text-zinc-600 dark:text-zinc-400">{subhead}</p>

@@ -26,6 +26,12 @@ function isRecurrence(v: unknown): boolean {
   );
 }
 
+function isWeekdaysArray(v: unknown): boolean {
+  if (v === undefined) return true;
+  if (!Array.isArray(v)) return false;
+  return v.every((d) => typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6);
+}
+
 // cadenceCount and durationMinutes arrive from untrusted sources -- the
 // engine's tool_use output and the client's confirm body -- and one drives
 // how many weekly_items rows get inserted while the other sizes a calendar
@@ -48,7 +54,10 @@ export function isClassifiedAction(value: unknown): value is ClassifiedAction {
     (v.preferredTime === undefined || typeof v.preferredTime === "string") &&
     isBoundedInt(v.durationMinutes, 1, 1440) &&
     isRecurrence(v.recurrence) &&
-    (v.weekday === undefined || (typeof v.weekday === "number" && v.weekday >= 0 && v.weekday <= 6))
+    (v.weekday === undefined || (typeof v.weekday === "number" && v.weekday >= 0 && v.weekday <= 6)) &&
+    isWeekdaysArray(v.weekdays) &&
+    (v.obstacleNote === undefined || typeof v.obstacleNote === "string") &&
+    (v.mitigationPlan === undefined || typeof v.mitigationPlan === "string")
   );
 }
 
@@ -72,6 +81,10 @@ export function isIncomingAction(value: unknown): value is PendingProposedAction
     isBoundedInt(v.cadenceCount, 1, 7) &&
     (v.preferredTime === undefined || typeof v.preferredTime === "string") &&
     isBoundedInt(v.durationMinutes, 1, 1440) &&
-    isRecurrence(v.recurrence)
+    isRecurrence(v.recurrence) &&
+    (v.weekday === undefined || (typeof v.weekday === "number" && v.weekday >= 0 && v.weekday <= 6)) &&
+    isWeekdaysArray(v.weekdays) &&
+    (v.obstacleNote === undefined || typeof v.obstacleNote === "string") &&
+    (v.mitigationPlan === undefined || typeof v.mitigationPlan === "string")
   );
 }

@@ -72,6 +72,7 @@ async function sendRecapBestEffort(
 
     await sendSessionRecapEmail({
       to: userEmail,
+      userId,
       weekStart: lastWeek.weekStart,
       recap,
       roleKpis,
@@ -142,6 +143,7 @@ export async function POST(request: Request) {
       supabase,
       user.id,
       await getWeeklySessionTranscript(supabase, user.id, weekStart),
+      user.email,
     );
     if (freeLimit) {
       return NextResponse.json(freeLimit, { status: 402 });
@@ -167,6 +169,8 @@ export async function POST(request: Request) {
           type: "project",
           blocks: [],
           eventIds: [],
+          obstacleNote: action.obstacleNote,
+          mitigationPlan: action.mitigationPlan,
         });
         continue;
       }
@@ -193,6 +197,7 @@ export async function POST(request: Request) {
             description: `Sundae ${action.type} — ${action.role}`,
             start,
             end,
+            timeZone,
             recurrence: action.recurrence,
           });
           // Same eventId per this-week instance -- Google's derived
@@ -218,6 +223,7 @@ export async function POST(request: Request) {
               description: `Sundae ${action.type} — ${action.role}`,
               start,
               end,
+              timeZone,
             });
             eventIds.push(event.id);
             wroteAnyEvent = true;
@@ -244,10 +250,14 @@ export async function POST(request: Request) {
         preferredTime: action.preferredTime,
         durationMinutes: action.durationMinutes,
         recurrence: action.recurrence,
+        weekday: action.weekday,
+        weekdays: action.weekdays,
+        obstacleNote: action.obstacleNote,
+        mitigationPlan: action.mitigationPlan,
       });
     }
 
-    const created = await createWeeklyItems(supabase, user.id, new Date(), withEventIds);
+    const created = await createWeeklyItems(supabase, user.id, new Date(), withEventIds, timeZone);
 
     const priorTranscript = await getWeeklySessionTranscript(supabase, user.id, weekStart);
     const roundTurns: Turn[] = priorTranscript?.active_state.turns ?? [];

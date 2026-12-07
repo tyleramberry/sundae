@@ -32,7 +32,7 @@ export type ReviseResult = { status: number; body: Record<string, unknown> };
 
 export async function runRevisePlan(input: {
   supabase: SupabaseServer;
-  user: { id: string };
+  user: { id: string; email?: string | null };
   body: unknown;
   revisePlan: typeof revisePlan;
 }): Promise<ReviseResult> {
@@ -107,6 +107,7 @@ export async function runRevisePlan(input: {
           typeof body.timeZone === "string" ? body.timeZone : undefined,
         ),
       ),
+      user.email,
     );
     if (freeLimit) {
       return { status: 402, body: freeLimit };
@@ -116,6 +117,7 @@ export async function runRevisePlan(input: {
     return { status: 500, body: { error: "Couldn't check your plan. Try again." } };
   }
 
+  const timeZone = typeof body.timeZone === "string" ? body.timeZone : undefined;
   try {
     // Inside the try so a Supabase failure fails closed (502) and never
     // reaches Claude.
@@ -127,6 +129,7 @@ export async function runRevisePlan(input: {
       // Sent trimmed so the cap above bounds the whole payload, not just its
       // trimmed prefix (trailing padding would otherwise ride along).
       message: body.message.trim(),
+      timeZone,
       userId: user.id,
     });
     return { status: 200, body: result as unknown as Record<string, unknown> };

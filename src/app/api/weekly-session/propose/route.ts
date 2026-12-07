@@ -64,6 +64,7 @@ export async function POST(request: Request) {
       supabase,
       user.id,
       await getWeeklySessionTranscript(supabase, user.id, planningWeekStart(new Date(), timeZone)),
+      user.email,
     );
     if (freeLimit) {
       return NextResponse.json(freeLimit, { status: 402 });
@@ -101,6 +102,10 @@ export async function POST(request: Request) {
       preferredTime: action.preferredTime,
       durationMinutes: action.durationMinutes,
       recurrence: action.recurrence,
+      weekday: action.weekday,
+      weekdays: action.weekdays,
+      obstacleNote: action.obstacleNote,
+      mitigationPlan: action.mitigationPlan,
       blocks: action.blocks.map((b) => ({
         start: b.start.toISOString(),
         end: b.end.toISOString(),

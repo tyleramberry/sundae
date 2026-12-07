@@ -29,6 +29,7 @@ import {
 } from "@/lib/weeklySession/calendarSummary";
 import { captureServerEvent } from "@/lib/analytics/server";
 import { getFreeLimitBlock } from "@/lib/weeklySession/freeTier";
+import { isTestAccountEmail } from "@/lib/testAccount";
 import { isFirstWeeklySessionUserMessage } from "@/lib/analytics/session";
 import { enforceLlmSpend } from "@/lib/llm/spendGuard";
 
@@ -139,7 +140,7 @@ export async function handleWeeklySessionStep(
       // here -- before the daily throttle, the Claude call, and the
       // weekly_session_starts insert. Resumed rounds (turnCount > 0) and
       // addendum mode never reach this branch.
-      const freeLimit = await getFreeLimitBlock(deps.supabase, user.id, transcript);
+      const freeLimit = await getFreeLimitBlock(deps.supabase, user.id, transcript, user.email);
       if (freeLimit) {
         await captureServerEvent({
           distinctId: user.id,
@@ -149,13 +150,15 @@ export async function handleWeeklySessionStep(
         return NextResponse.json(freeLimit, { status: 402 });
       }
 
-      const alreadyStartedToday = await hasStartedSessionToday(deps.supabase, user.id);
-      if (alreadyStartedToday) {
-        return NextResponse.json({ error: SESSION_THROTTLE_MESSAGE }, { status: 429 });
+      if (!isTestAccountEmail(user.email)) {
+        const alreadyStartedToday = await hasStartedSessionToday(deps.supabase, user.id);
+        if (alreadyStartedToday) {
+          return NextResponse.json({ error: SESSION_THROTTLE_MESSAGE }, { status: 429 });
+        }
       }
     }
 
-    const lastWeek = mode === "full" ? await getLastWeekContext(deps.supabase, user.id) : null;
+    const lastWeek = mode === "full" ? await getLastWeekContext(deps.supabase, user.id, new Date(), timeZone) : null;
 
     // Bug fix: load this week's real Google Calendar into the engine's
     // context every turn (both "full" and "addendum" -- a mid-week addition
@@ -167,7 +170,7 @@ export async function handleWeeklySessionStep(
     let calendarSummary: string;
     try {
       const events = await listWeekEvents(deps.supabase, user.id, weekStartDate);
-      calendarSummary = formatCalendarSummary(events.items ?? []);
+      calendarSummary = formatCalendarSummary(events.items ?? [], timeZone);
     } catch (calendarError) {
       if (!(calendarError instanceof GoogleCalendarError)) throw calendarError;
       calendarSummary = CALENDAR_UNAVAILABLE_SUMMARY;
@@ -188,6 +191,7 @@ export async function handleWeeklySessionStep(
       // that loop.
       lockedActions: transcript?.actions_so_far ?? [],
       calendarSummary,
+      timeZone,
       userId: user.id,
     });
 

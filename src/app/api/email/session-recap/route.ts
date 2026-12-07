@@ -100,6 +100,7 @@ export async function runSessionRecapEmailTrigger(
     const recap = await input.getSessionRecap(EXAMPLE_TRANSCRIPT);
     const result = await input.sendSessionRecapEmail({
       to: user.email,
+      userId: user.id,
       weekStart: lastWeek.weekStart,
       recap,
       roleKpis,

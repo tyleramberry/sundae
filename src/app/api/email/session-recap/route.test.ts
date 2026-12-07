@@ -143,9 +143,10 @@ describe("runSessionRecapEmailTrigger", () => {
 // leaves every helper test green.
 // ---------------------------------------------------------------------------
 
-const env = process.env as { NODE_ENV?: string; RESEND_API_KEY?: string };
+const env = process.env as { NODE_ENV?: string; RESEND_API_KEY?: string; RESEND_FROM_EMAIL?: string };
 const originalNodeEnv = env.NODE_ENV;
 const originalResendKey = env.RESEND_API_KEY;
+const originalResendFrom = env.RESEND_FROM_EMAIL;
 
 type FetchCall = { url: string; method: string };
 type FetchSpy = {
@@ -186,6 +187,8 @@ afterEach(() => {
   else env.NODE_ENV = originalNodeEnv;
   if (originalResendKey === undefined) delete env.RESEND_API_KEY;
   else env.RESEND_API_KEY = originalResendKey;
+  if (originalResendFrom === undefined) delete env.RESEND_FROM_EMAIL;
+  else env.RESEND_FROM_EMAIL = originalResendFrom;
   activeFetchSpy?.restore();
   activeFetchSpy = null;
 });
@@ -216,11 +219,13 @@ describe("POST /api/email/session-recap", () => {
 
   it("spy control: the real email module makes one observable Resend POST", async () => {
     env.RESEND_API_KEY = "test-key";
+    env.RESEND_FROM_EMAIL = "Sundae <hello@example.com>";
     const spy = installFetchSpy();
     // A real Resend POST through the real email module, so the production
     // test's zero counts have teeth.
     const result = await sendSessionRecapEmail({
       to: "user@example.com",
+      userId: "user-1",
       weekStart: "2026-11-02",
       recap: { wins: ["a"], improvements: ["b"] },
       roleKpis: [],
