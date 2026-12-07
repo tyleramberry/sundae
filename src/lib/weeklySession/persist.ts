@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { startOfWeek } from "@/lib/google/calendar";
-import { addDays, planningWeekStartDate } from "@/lib/weeklySession/week";
+import { addDays, planningWeekStart, planningWeekStartDate } from "@/lib/weeklySession/week";
 import type {
   ActionType,
   ClassifiedAction,
@@ -24,6 +24,8 @@ export type WeeklyItemRow = {
   done: boolean;
   percent: number | null;
   removed_at: string | null;
+  obstacle_note: string | null;
+  mitigation_plan: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -53,14 +55,15 @@ export async function getLastWeekContext(
   supabase: SupabaseClient,
   userId: string,
   referenceDate: Date = new Date(),
+  timeZone?: string,
 ): Promise<LastWeekContext | null> {
-  const thisWeekStart = planningWeekStartDate(referenceDate);
+  const thisWeekStart = planningWeekStartDate(referenceDate, timeZone);
   const lastWeekStart = addDays(thisWeekStart, -7);
-  const weekStart = toDateOnly(lastWeekStart);
+  const weekStart = planningWeekStart(lastWeekStart, timeZone);
 
   const { data, error } = await supabase
     .from("weekly_items")
-    .select("role, type, title, done, percent")
+    .select("role, type, title, done, percent, obstacle_note, mitigation_plan")
     .eq("user_id", userId)
     .eq("week_start", weekStart)
     .is("removed_at", null);
@@ -79,6 +82,8 @@ export async function getLastWeekContext(
       title: row.title,
       done: row.done,
       percent: row.percent,
+      obstacleNote: row.obstacle_note ?? undefined,
+      mitigationPlan: row.mitigation_plan ?? undefined,
     })),
   };
 }
@@ -91,6 +96,8 @@ type WeeklyItemInsert = {
   title: string;
   google_event_id: string | null;
   percent: number | null;
+  obstacle_note?: string | null;
+  mitigation_plan?: string | null;
 };
 
 // Persists the confirmed session: one `weekly_items` row per written
@@ -106,8 +113,9 @@ export async function createWeeklyItems(
   userId: string,
   referenceDate: Date,
   actions: (ProposedAction & { eventIds: string[]; percent?: number | null })[],
+  timeZone?: string,
 ): Promise<number> {
-  const weekStart = toDateOnly(planningWeekStartDate(referenceDate));
+  const weekStart = planningWeekStart(referenceDate, timeZone);
 
   const rows: WeeklyItemInsert[] = [];
   for (const action of actions) {
@@ -124,6 +132,8 @@ export async function createWeeklyItems(
         title: action.description,
         google_event_id: null,
         percent,
+        obstacle_note: action.obstacleNote ?? null,
+        mitigation_plan: action.mitigationPlan ?? null,
       });
       continue;
     }
@@ -150,6 +160,8 @@ export async function createWeeklyItems(
         title: action.description,
         google_event_id: action.eventIds[i] ?? null,
         percent: null,
+        obstacle_note: action.obstacleNote ?? null,
+        mitigation_plan: action.mitigationPlan ?? null,
       });
     }
   }
@@ -213,6 +225,13 @@ export type PendingProposedAction = {
   // instead of N one-off events. See ClassifiedAction.recurrence for the
   // engine-layer shape; the field is identical here.
   recurrence?: ClassifiedAction["recurrence"];
+  weekday?: number;
+  weekdays?: number[];
+  // Stage 1 rollover diagnosis, round-tripped end-to-end the same way as
+  // the fields above so createWeeklyItems can write it onto this week's
+  // row -- see ClassifiedAction.obstacleNote.
+  obstacleNote?: string;
+  mitigationPlan?: string;
 };
 
 export type WeeklySessionTranscriptRow = {

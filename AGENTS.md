@@ -52,10 +52,17 @@ Google Calendar. A daily cron nudges follow-up and reconciles KPIs.
   don't collapse that distinction.
 - **Calendar writes are confirm-before-write.** `/api/weekly-session/propose`
   is read-only — it slots proposed actions against the user's real calendar
-  gaps but writes nothing. `/api/weekly-session/confirm` is the only place
-  that calls `createCalendarEvent` and persists `weekly_items`. Don't add a
-  second path that writes to the calendar without an explicit user
-  confirm step in between.
+  gaps but writes nothing. `/api/weekly-session/confirm` is the only path
+  that creates calendar events from a plan and persists `weekly_items`
+  (the one exception is retry-calendar's extra habit rows, below).
+  `/api/weekly-session/retry-calendar` is the one other `createCalendarEvent`
+  caller: it may only (re)issue events for items already in that week's
+  confirmed `weekly_items` (including extra blocks for a confirmed habit's
+  cadence, which also adds their `weekly_items` rows), on an explicit user
+  click ("Fix missing", or the confirmation-gated "Redo") -- never for items
+  the user didn't confirm.
+  Don't add any other path that writes to the calendar without an explicit
+  user confirm step in between.
 - **The onboarding/planning engine used to be regex/keyword-based and broke
   on ordinary phrasing.** It's now an actual Claude call that reads the
   conversation and decides what's been established — see the comment at
@@ -65,8 +72,20 @@ Google Calendar. A daily cron nudges follow-up and reconciles KPIs.
   engine) — useful for locally exercising a flow, not part of the product
   surface. They 404 when `NODE_ENV === "production"` (see `src/lib/devOnly.ts`).
   `/api/weekly-session/debug-step`, calendar test-event, and email debug
-  routes use the same gate. `/api/engine/step` is a real product path
+  routes use the same gate. `/auth/dev-signin` (the seed-test-account
+  session bridge) does too — its server page calls `notFound()` in
+  production, and middleware 404s that path plus `/api/debug/*` on
+  non-local production hosts. `/api/engine/step` is a real product path
   (Stage 0) and requires a signed-in session.
+- **There's a native macOS client in `desktop/`** (SwiftUI, see its
+ README). It calls the same API routes with `Authorization: Bearer
+ <supabase access token>` instead of cookies — `src/lib/supabase/server.ts`
+ accepts either, so route handlers don't care which client called. It signs
+ in through `/auth/native/start` → normal Google OAuth →
+ `/auth/native/complete` (`src/lib/auth/nativeHandoff.ts`). When changing a
+ route's request/response shape, check `desktop/Sources/SundaeCore/Models.swift`
+ and `WeeklySessionModel.swift` too; engine-owned payloads (classified
+ actions, proposed blocks, engine state) round-trip there as raw JSON.
 - `src/lib/engine/weeklySession*` is the conversation engine (Claude).
   `src/lib/weeklySession/` is persistence, throttle, and week-date helpers
   — the HTTP routes own those, not the engine.

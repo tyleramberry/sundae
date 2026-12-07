@@ -13,7 +13,8 @@ import {
   upsertSubscriptionRow,
   type StripeSubscriptionLike,
 } from "@/lib/stripe/webhook";
-import { isSubscriptionEntitled, type SubscriptionRow } from "@/lib/trial";
+import { isSubscriptionEntitled, type SubscriptionRow } from "@/lib/billing";
+import { isTestAccountEmail } from "@/lib/testAccount";
 
 export async function GET(request: Request) {
   const supabase = await createClient();
@@ -23,6 +24,15 @@ export async function GET(request: Request) {
 
   if (!user) {
     return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+  }
+
+  if (isTestAccountEmail(user.email)) {
+    return NextResponse.json({
+      entitled: true,
+      status: "active",
+      pending: false,
+      subscriptionId: null,
+    });
   }
 
   const { data: sub, error } = await supabase
@@ -40,7 +50,13 @@ export async function GET(request: Request) {
 
   const row = sub as SubscriptionRow | null;
   if (isSubscriptionEntitled(row)) {
-    return NextResponse.json({ entitled: true, status: row?.status ?? null, pending: false });
+    return NextResponse.json({
+      entitled: true,
+      status: row?.status ?? null,
+      pending: false,
+      // Meta pixel eventID, so the browser Subscribe dedupes against CAPI.
+      subscriptionId: row?.stripe_subscription_id ?? null,
+    });
   }
 
   const sessionId = new URL(request.url).searchParams.get("session_id");
@@ -74,6 +90,7 @@ export async function GET(request: Request) {
                   entitled: true,
                   status: mapped.status,
                   pending: false,
+                  subscriptionId: mapped.stripe_subscription_id,
                 });
               }
             }

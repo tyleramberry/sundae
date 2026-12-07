@@ -28,6 +28,8 @@ import {
   formatCalendarSummary,
 } from "@/lib/weeklySession/calendarSummary";
 import { captureServerEvent } from "@/lib/analytics/server";
+import { getFreeLimitBlock } from "@/lib/weeklySession/freeTier";
+import { isTestAccountEmail } from "@/lib/testAccount";
 import { isFirstWeeklySessionUserMessage } from "@/lib/analytics/session";
 
 // Thin HTTP wrapper around the weekly-session engine, same shape as
@@ -119,13 +121,29 @@ export async function POST(request: Request) {
     // point of Day 16 is letting the user come back and plan something else
     // the moment it comes up, possibly more than once in a day.
     if (isFreshStart && mode === "full") {
-      const alreadyStartedToday = await hasStartedSessionToday(supabase, user.id);
-      if (alreadyStartedToday) {
-        return NextResponse.json({ error: SESSION_THROTTLE_MESSAGE }, { status: 429 });
+      // Freemium gate: a brand-new full session past the free limit stops
+      // here -- before the daily throttle, the Claude call, and the
+      // weekly_session_starts insert. Resumed rounds (turnCount > 0) and
+      // addendum mode never reach this branch.
+      const freeLimit = await getFreeLimitBlock(supabase, user.id, transcript, user.email);
+      if (freeLimit) {
+        await captureServerEvent({
+          distinctId: user.id,
+          event: "free_limit_reached",
+          properties: { completedSessions: freeLimit.completedSessions, source: "step" },
+        }).catch((err) => console.error("[weekly-session/step] analytics failed:", err));
+        return NextResponse.json(freeLimit, { status: 402 });
+      }
+
+      if (!isTestAccountEmail(user.email)) {
+        const alreadyStartedToday = await hasStartedSessionToday(supabase, user.id);
+        if (alreadyStartedToday) {
+          return NextResponse.json({ error: SESSION_THROTTLE_MESSAGE }, { status: 429 });
+        }
       }
     }
 
-    const lastWeek = mode === "full" ? await getLastWeekContext(supabase, user.id) : null;
+    const lastWeek = mode === "full" ? await getLastWeekContext(supabase, user.id, new Date(), timeZone) : null;
 
     // Bug fix: load this week's real Google Calendar into the engine's
     // context every turn (both "full" and "addendum" -- a mid-week addition
@@ -137,7 +155,7 @@ export async function POST(request: Request) {
     let calendarSummary: string;
     try {
       const events = await listWeekEvents(supabase, user.id, weekStartDate);
-      calendarSummary = formatCalendarSummary(events.items ?? []);
+      calendarSummary = formatCalendarSummary(events.items ?? [], timeZone);
     } catch (calendarError) {
       if (!(calendarError instanceof GoogleCalendarError)) throw calendarError;
       calendarSummary = CALENDAR_UNAVAILABLE_SUMMARY;
@@ -158,6 +176,8 @@ export async function POST(request: Request) {
       // that loop.
       lockedActions: transcript?.actions_so_far ?? [],
       calendarSummary,
+      timeZone,
+      userId: user.id,
     });
 
     const trimmedMessage = body.message.trim();

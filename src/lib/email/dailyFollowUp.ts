@@ -15,7 +15,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getTodayBrief, type TodayBrief } from "@/lib/dailyBrief/gather";
 import { getNudgeCopy, type NudgeCopy } from "@/lib/agents/dailyNudgeAgent";
-import { formatTrialFooter, getSubscriptionStatus, getTrialStatus, type SubscriptionRow } from "@/lib/trial";
 import { EmailError, sendResendEmail } from "@/lib/email/send";
 
 export { EmailError };
@@ -42,8 +41,6 @@ export function buildDailyFollowUpEmail(
   brief: TodayBrief,
   copy: NudgeCopy,
   appUrl?: string,
-  createdAt?: string | null,
-  subscription?: Pick<SubscriptionRow, "status" | "trial_end" | "current_period_end" | "created_at"> | null,
 ): DailyFollowUpEmail {
   const base = resolveAppUrl(appUrl);
   // Deep-link straight to the in-app logging surface, not the app root, so
@@ -51,20 +48,6 @@ export function buildDailyFollowUpEmail(
   const url = `${base.replace(/\/$/, "")}/daily-follow-ups`;
 
   const subject = `${brief.weekdayLabel.split(",")[0]} — your Sundae brief`;
-
-  // Trust-signal footer (spec #5): only rendered when we actually know the
-  // user's account age -- callers that don't pass createdAt (e.g. the debug
-  // preview) skip it rather than showing a fabricated day count.
-  const trial = subscription
-    ? getSubscriptionStatus(subscription)
-    : createdAt
-      ? getTrialStatus(createdAt)
-      : null;
-  const trialLine = trial?.isTrialing
-    ? formatTrialFooter(trial)
-    : trial && !trial.isActive
-      ? formatTrialFooter(trial)
-      : null;
 
   const itemLines = brief.todayItems.map((i) => `- [${i.role}] ${i.title}`).join("\n");
   const projectLines = brief.ongoingProjects
@@ -84,7 +67,6 @@ export function buildDailyFollowUpEmail(
     brief.ongoingProjects.length > 0 ? projectLines : "  None in progress this week.",
     "",
     `Log your progress → ${url}`,
-    ...(trialLine ? ["", trialLine] : []),
   ].join("\n");
 
   // Calm-identity retheme (spec #3). Email inline styles can't inherit
@@ -142,7 +124,6 @@ export function buildDailyFollowUpEmail(
   <a href="${url}" style="display: inline-block; margin-top: 28px; background: #7A9E7E; color: #ffffff; text-decoration: none; padding: 10px 22px; border-radius: 999px; font-size: 14px; font-weight: 500;">
     Log your progress &rarr;
   </a>
-${trialLine ? `\n  <p style="margin: 28px 0 0; padding-top: 16px; border-top: 1px solid #DDD6CC; font-size: 12px; color: #78716C; line-height: 1.65;">${escapeHtml(trialLine)}</p>` : ""}
 </div>`;
 
   return { subject, html, text };
@@ -154,8 +135,6 @@ export type SendDailyFollowUpInput = {
   supabase: SupabaseClient;
   appUrl?: string;
   referenceDate?: Date;
-  createdAt?: string | null;
-  subscription?: Pick<SubscriptionRow, "status" | "trial_end" | "current_period_end" | "created_at"> | null;
 };
 
 export async function sendDailyFollowUpEmail(
@@ -167,13 +146,11 @@ export async function sendDailyFollowUpEmail(
   // sending is configured yet. A missing RESEND_API_KEY shouldn't hide a
   // real bug in the brief or the agent behind an earlier, unrelated error.
   const brief = await getTodayBrief(input.supabase, input.userId, input.referenceDate);
-  const copy = await getNudgeCopy(brief);
+  const copy = await getNudgeCopy(brief, input.userId);
   const { subject, html, text } = buildDailyFollowUpEmail(
     brief,
     copy,
     input.appUrl,
-    input.createdAt,
-    input.subscription,
   );
 
   const dayKey = (input.referenceDate ?? new Date()).toISOString().slice(0, 10);
