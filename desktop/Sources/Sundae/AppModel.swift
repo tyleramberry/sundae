@@ -83,6 +83,7 @@ final class AppModel {
         defer { signingIn = false }
         let handoff = NativeHandoff()
         do {
+            try await checkServerSupportsDesktopSignIn()
             let callback = try await webAuth.authenticate(url: handoff.startURL(server: api.serverURL), scheme: NativeHandoff.callbackScheme)
             let session = try handoff.open(callback: callback)
             api.adopt(session)
@@ -95,6 +96,23 @@ final class AppModel {
             return
         } catch {
             signInError = error.localizedDescription
+        }
+    }
+
+    /// /auth/native/start answers 400 to a request without a key. A 404 means
+    /// the server predates desktop sign-in, which would otherwise surface as a
+    /// 404 page inside the sign-in sheet.
+    private func checkServerSupportsDesktopSignIn() async throws {
+        let url = api.serverURL.appendingPathComponent("auth/native/start")
+        let status: Int
+        do {
+            let (_, response) = try await URLSession.shared.data(from: url)
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        } catch {
+            throw SignInError("Couldn’t reach \(api.serverURL.host ?? "the Sundae server"). Check your connection and try again.")
+        }
+        if status == 404 {
+            throw SignInError("\(api.serverURL.host ?? "This server") doesn’t support desktop sign-in yet. Deploy the latest Sundae server, or point Settings → Server at one that has it.")
         }
     }
 
@@ -122,6 +140,11 @@ final class AppModel {
         plan = nil
         weeklySession = WeeklySessionModel(api: api)
     }
+}
+
+struct SignInError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
 }
 
 /// Runs the browser half of sign-in in an ephemeral session, so the
